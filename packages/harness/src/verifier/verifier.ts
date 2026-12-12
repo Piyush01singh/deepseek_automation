@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCommand, type RunResult } from '../tools/runner.js';
 import { startDevServer, type RunningServer } from './dev-server.js';
@@ -24,6 +24,16 @@ export interface VerifierOptions {
   devServerPort?: number;
 }
 
+function hasBuildScript(root: string): boolean {
+  try {
+    const raw = readFileSync(join(root, 'package.json'), 'utf8');
+    const pkg = JSON.parse(raw) as { scripts?: Record<string, string> };
+    return typeof pkg.scripts?.build === 'string';
+  } catch {
+    return false;
+  }
+}
+
 async function safeStop(server: RunningServer | null): Promise<void> {
   await server?.stop().catch(() => undefined);
 }
@@ -42,7 +52,7 @@ export async function verifySite(options: VerifierOptions): Promise<Verification
       if (!tsc.ok) return finish(options, tsc, build, audits, server, serverUrl, false, true);
     }
 
-    if (!options.skipBuild && existsSync(join(root, 'package.json'))) {
+    if (!options.skipBuild && hasBuildScript(root)) {
       build = await runCommand('pnpm build', { cwd: root, timeoutMs: 180_000 });
       if (!build.ok) return finish(options, tsc, build, audits, server, serverUrl, false, true);
     }
