@@ -157,6 +157,24 @@ describe('pickDevCommand', () => {
     const root = mkdtempSync(join(tmpdir(), 'pick-'));
     expect(pickDevCommand(root, 5300)).toBeNull();
   });
+
+  it('pins the vite dev server to IPv4 so the readiness probe can reach it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'pick-'));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { dev: 'vite' } }));
+    writeFileSync(join(root, 'vite.config.ts'), 'export default {};\n');
+    const cmd = pickDevCommand(root, 5300);
+    expect(cmd).toContain('--port 5300');
+    expect(cmd).toContain('--host 127.0.0.1');
+  });
+
+  it('pins the next dev server to IPv4', () => {
+    const root = mkdtempSync(join(tmpdir(), 'pick-'));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev' } }));
+    writeFileSync(join(root, 'next.config.ts'), 'export default {};\n');
+    const cmd = pickDevCommand(root, 5301);
+    expect(cmd).toContain('-p 5301');
+    expect(cmd).toContain('-H 127.0.0.1');
+  });
 });
 
 describe('verifySite', () => {
@@ -166,8 +184,12 @@ describe('verifySite', () => {
     const result = await verifySite({ workspaceRoot: root, navigationTimeoutMs: 20_000 });
     expect(result.passed).toBe(true);
     expect(result.report).toContain('**Verdict: PASS**');
-    if (!result.browserAvailable) expect(result.report).toContain('UNAVAILABLE');
-    expect(result.serverUrl).toBeNull();
+    if (!result.browserAvailable) {
+      expect(result.report).toContain('UNAVAILABLE');
+      expect(result.serverUrl).toBeNull();
+    } else {
+      expect(result.serverUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    }
   }, 60_000);
 
   it('fails when tsc fails and skips browser checks', async () => {

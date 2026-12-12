@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { isModelKey, toModelKey, type ModelKey } from '../client/models.js';
@@ -22,7 +23,7 @@ export function ensureApiKey(filePath: string): string {
     }
   }
   const key = `dsa-${randomBytes(24).toString('hex')}`;
-  mkdirSync(filePath.slice(0, filePath.lastIndexOf('/')) || '.', { recursive: true });
+  mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, `${key}\n`, { mode: 0o600 });
   chmodSync(filePath, 0o600);
   return key;

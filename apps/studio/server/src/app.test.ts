@@ -49,7 +49,8 @@ async function readSseChunk(response: Response, timeoutMs = 5000): Promise<strin
 describe('studio app', () => {
   let dbPath: string;
   let workspacesDir: string;
-  let cleanup: (() => void) | null = null;
+  let tempRoot: string;
+  const closeFns: Array<() => void> = [];
 
   function makeApp(pipeline: RunPipelineFn) {
     const db = openDatabase({ path: dbPath });
@@ -64,20 +65,21 @@ describe('studio app', () => {
       brainStatus: () => ({ authed: true, message: 'session ok', dataDir: workspacesDir }),
       brainLogin: async () => ({ ok: true, message: 'logged in' }),
     });
-    cleanup = (): void => closeDatabase(db);
+    closeFns.push((): void => closeDatabase(db));
     return app;
   }
 
   beforeAll(() => {
-    const root = mkdtempSync(join(tmpdir(), 'studio-'));
-    dbPath = join(root, 'studio.sqlite');
-    workspacesDir = join(root, 'workspaces');
+    tempRoot = mkdtempSync(join(tmpdir(), 'studio-'));
+    dbPath = join(tempRoot, 'studio.sqlite');
+    workspacesDir = join(tempRoot, 'workspaces');
     mkdirSync(workspacesDir, { recursive: true });
   });
 
   afterAll(() => {
-    cleanup?.();
-    rmSync(dbPath, { force: true });
+    // Close every database handle opened across tests, not just the last one.
+    for (const close of closeFns) close();
+    rmSync(tempRoot, { recursive: true, force: true });
   });
 
   it('validates project creation input', async () => {

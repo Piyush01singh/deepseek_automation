@@ -124,7 +124,11 @@ describe('ensureApiKey', () => {
     const key1 = ensureApiKey(path);
     const key2 = ensureApiKey(path);
     expect(key1).toBe(key2);
-    expect((statMode(path) & 0o777) === 0o600).toBe(true);
+    expect(key1).toMatch(/^dsa-/);
+    // POSIX-only guarantee: the key file is never world/group readable.
+    if (process.platform !== 'win32') {
+      expect((statMode(path) & 0o777) === 0o600).toBe(true);
+    }
   });
 });
 
