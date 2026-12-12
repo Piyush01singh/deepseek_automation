@@ -4,3 +4,7 @@ export * from './protocol/patch.js';
 export * from './tools/workspace.js';
 export * from './tools/runner.js';
 export * from './tools/checkpoint.js';
+export * from './verifier/audit.js';
+export * from './verifier/dev-server.js';
+export * from './verifier/report.js';
+export * from './verifier/verifier.js';
