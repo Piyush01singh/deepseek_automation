@@ -1,0 +1,27 @@
+{
+  "name": "deepseek-automation",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "brain:login": "tsx packages/brain-deepseek/src/cli.ts login",
+    "brain:start": "tsx packages/brain-deepseek/src/cli.ts start",
+    "build-site": "tsx packages/harness/src/cli.ts",
+    "studio": "tsx apps/studio/server/src/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  },
+  "packageManager": "pnpm@10.34.6"
+}
