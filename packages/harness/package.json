@@ -1,0 +1,27 @@
+{
+  "name": "@deepseek-automation/harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@deepseek-automation/brain-deepseek": "workspace:*",
+    "@deepseek-automation/shared": "workspace:*",
+    "diff": "^7.0.0",
+    "execa": "^9.5.2",
+    "fast-glob": "^3.3.2",
+    "playwright": "^1.49.1",
+    "simple-git": "^3.27.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/diff": "^7.0.1"
+  }
+}
