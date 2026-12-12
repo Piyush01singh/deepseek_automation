@@ -1,0 +1,130 @@
+import type { Page, BrowserContext } from 'playwright';
+import type { ModelKey } from './models.js';
+import { parseFragment, splitSseLines, createAccumulator, accumulate, type StreamAccumulator } from './sse.js';
+import { fetchPowChallenge, solvePow, encodePowHeader } from '../pow/solver.js';
+import { UpstreamError, RateLimitError, isRateLimitText } from '../errors.js';
+
+export interface SendMessageParams {
+  chatSessionId: string;
+  parentMessageId: string | null;
+  message: string;
+  model: ModelKey;
+  thinkingEnabled: boolean;
+  onChunk?: (kind: 'reasoning' | 'content', text: string) => void;
+}
+
+export interface SendMessageResult {
+  accumulator: StreamAccumulator;
+  rawSse: string;
+}
+
+export interface BrainTransport {
+  createSession(): Promise<{ chatSessionId: string }>;
+  sendMessage(params: SendMessageParams): Promise<SendMessageResult>;
+}
+
+export class PlaywrightTransport implements BrainTransport {
+  constructor(private readonly page: Page) {}
+
+  async createSession(): Promise<{ chatSessionId: string }> {
+    const payload = await this.page.evaluate(async () => {
+      const res = await fetch('/api/v0/chat_session/create', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ agent: 'chat' }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        data?: { biz_data?: { chat_session_id?: string } };
+      } | null;
+      return { status: res.status, sessionId: json?.data?.biz_data?.chat_session_id ?? null };
+    });
+    if (!payload.sessionId) {
+      throw new UpstreamError(payload.status, 'failed to create chat session');
+    }
+    return { chatSessionId: payload.sessionId };
+  }
+
+  async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
+    const challenge = await fetchPowChallenge(this.page, '/api/v0/chat/completion');
+    const solution = await solvePow(this.page, challenge);
+    const powHeader = encodePowHeader(solution);
+
+    const raw = await this.page.evaluate(
+      async ({ body, pow }) => {
+        const res = await fetch('/api/v0/chat/completion', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-ds-pow-response': pow },
+          body: JSON.stringify(body),
+        });
+        if (res.status === 429 || res.status === 503) {
+          const retryAfter = Number(res.headers.get('retry-after') ?? '0');
+          return { status: res.status, retryAfter, body: await res.text() };
+        }
+        if (!res.ok || !res.body) {
+          return { status: res.status, retryAfter: 0, body: await res.text() };
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let all = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          all += decoder.decode(value, { stream: true });
+        }
+        return { status: res.status, retryAfter: 0, body: all };
+      },
+      {
+        body: {
+          message: params.message,
+          parent_message_id: params.parentMessageId,
+          chat_session_id: params.chatSessionId,
+          thinking_enabled: params.thinkingEnabled,
+          model_mode: params.model === 'deepseek-v4-pro' ? 'expert' : 'default',
+        },
+        pow: powHeader,
+      },
+    );
+
+    if (raw.status === 429 || raw.status === 503) {
+      throw new RateLimitError(
+        `chat/completion rate limited (${raw.status}): ${raw.body.slice(0, 200)}`,
+        Number.isFinite(raw.retryAfter) && raw.retryAfter > 0 ? raw.retryAfter * 1000 : null,
+      );
+    }
+    if (raw.status !== 200) {
+      throw new UpstreamError(raw.status, `chat/completion failed: ${raw.body.slice(0, 300)}`);
+    }
+    if (isRateLimitText(raw.body)) {
+      throw new RateLimitError(`chat/completion rate limited: ${raw.body.slice(0, 200)}`);
+    }
+
+    const accumulator = createAccumulator();
+    const buffer = { value: '' };
+    for (const line of splitSseLines(raw.body, buffer)) {
+      const fragment = parseFragment(line.data, { segment: 'content' });
+      if (!fragment) continue;
+      accumulate(accumulator, fragment);
+      if (fragment.text && fragment.kind !== 'meta' && params.onChunk) {
+        params.onChunk(fragment.kind, fragment.text);
+      }
+    }
+    return { accumulator, rawSse: raw.body };
+  }
+}
+
+export async function newAuthedPage(context: BrowserContext, userToken: string, cookies: { name: string; value: string; domain?: string; path?: string }[]): Promise<Page> {
+  await context.addCookies(
+    cookies.map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain ?? '.deepseek.com',
+      path: c.path ?? '/',
+    })),
+  );
+  const page = await context.newPage();
+  await page.addInitScript((token) => {
+    window.localStorage.setItem('userToken', token);
+  }, userToken);
+  await page.goto('https://chat.deepseek.com', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+  return page;
+}

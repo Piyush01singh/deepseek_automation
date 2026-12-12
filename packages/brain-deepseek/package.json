@@ -1,0 +1,20 @@
+{
+  "name": "@deepseek-automation/brain-deepseek",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "js-tiktoken": "^1.0.19",
+    "p-queue": "^8.0.1",
+    "playwright": "^1.49.1",
+    "zod": "^3.24.1"
+  }
+}
