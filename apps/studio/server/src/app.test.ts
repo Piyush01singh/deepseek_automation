@@ -1,0 +1,147 @@
+import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeDatabase, openDatabase, type SseEvent } from '@deepseek-automation/shared';
+import type { OrchestratorResult } from '@deepseek-automation/harness';
+import { EventBus } from './bus.js';
+import { ProjectRunner, type RunPipelineFn } from './runner.js';
+import { PreviewManager } from './preview.js';
+import { createStudioApp } from './app.js';
+
+function fakePipeline(events: SseEvent[], result?: Partial<OrchestratorResult>): RunPipelineFn {
+  return async (args) => {
+    for (const event of events) args.onEvent(event);
+    return {
+      ok: true,
+      status: 'completed',
+      workspacePath: args.outDir,
+      planPath: null,
+      verification: null,
+      healLoops: 0,
+      checkpoints: [],
+      error: null,
+      ...result,
+    };
+  };
+}
+
+function phaseEvent(type: SseEvent['type'], phase: 'PLAN' | 'BUILD'): SseEvent {
+  return { runId: 'r1', ts: new Date().toISOString(), type, phase } as SseEvent;
+}
+
+async function readSseChunk(response: Response, timeoutMs = 5000): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    text += decoder.decode(chunk.value);
+    if (text.includes('phase_finished')) break;
+  }
+  await reader.cancel().catch(() => undefined);
+  return text;
+}
+
+describe('studio app', () => {
+  let dbPath: string;
+  let workspacesDir: string;
+  let cleanup: (() => void) | null = null;
+
+  function makeApp(pipeline: RunPipelineFn) {
+    const db = openDatabase({ path: dbPath });
+    const bus = new EventBus();
+    const runner = new ProjectRunner({ db, bus, runPipeline: pipeline });
+    const app = createStudioApp({
+      db,
+      bus,
+      runner,
+      previews: new PreviewManager(),
+      workspacesDir,
+      brainStatus: () => ({ authed: true, message: 'session ok', dataDir: workspacesDir }),
+      brainLogin: async () => ({ ok: true, message: 'logged in' }),
+    });
+    cleanup = (): void => closeDatabase(db);
+    return app;
+  }
+
+  beforeAll(() => {
+    const root = mkdtempSync(join(tmpdir(), 'studio-'));
+    dbPath = join(root, 'studio.sqlite');
+    workspacesDir = join(root, 'workspaces');
+    mkdirSync(workspacesDir, { recursive: true });
+  });
+
+  afterAll(() => {
+    cleanup?.();
+    rmSync(dbPath, { force: true });
+  });
+
+  it('validates project creation input', async () => {
+    const app = makeApp(fakePipeline([]));
+    const missing = await app.request('/api/projects', { method: 'POST', body: JSON.stringify({}) });
+    expect(missing.status).toBe(400);
+    const badTemplate = await app.request('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'x', template: 'nope' }),
+    });
+    expect(badTemplate.status).toBe(400);
+  });
+
+  it('creates a project, runs the pipeline, and streams events', async () => {
+    const app = makeApp(fakePipeline([phaseEvent('phase_started', 'PLAN'), phaseEvent('phase_finished', 'PLAN')]));
+    const created = await app.request('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'a tea shop landing page', template: 'static-html' }),
+    });
+    expect(created.status).toBe(201);
+    const { project } = (await created.json()) as { project: { id: string } };
+    expect(project.id).toBeTruthy();
+
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+
+    const listed = await app.request('/api/projects');
+    const { projects } = (await listed.json()) as { projects: Array<{ id: string; status: string }> };
+    expect(projects.some((p) => p.id === project.id)).toBe(true);
+
+    const detail = await app.request(`/api/projects/${project.id}`);
+    const detailBody = (await detail.json()) as { project: { status: string } };
+    expect(['ready', 'building']).toContain(detailBody.project.status);
+
+    const stream = await app.request(`/api/projects/${project.id}/stream`);
+    expect(stream.status).toBe(200);
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    const text = await readSseChunk(stream);
+    expect(text).toContain('phase_started');
+    expect(text).toContain('phase_finished');
+  });
+
+  it('supports intervene and brain endpoints', async () => {
+    const app = makeApp(fakePipeline([phaseEvent('phase_started', 'BUILD')]));
+    const created = await app.request('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'portfolio site', template: 'static-html' }),
+    });
+    const { project } = (await created.json()) as { project: { id: string } };
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+
+    const intervene = await app.request(`/api/projects/${project.id}/intervene`, {
+      method: 'POST',
+      body: JSON.stringify({ message: 'make the hero blue' }),
+    });
+    expect(intervene.status).toBe(200);
+
+    const status = await app.request('/api/brain/status');
+    const statusBody = (await status.json()) as { authed: boolean };
+    expect(statusBody.authed).toBe(true);
+
+    const login = await app.request('/api/brain/login', { method: 'POST' });
+    expect((await login.json() as { ok: boolean }).ok).toBe(true);
+
+    const missing = await app.request('/api/projects/does-not-exist');
+    expect(missing.status).toBe(404);
+  });
+});
