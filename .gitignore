@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Framework build output
+.next/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-*
+*.sqlite-wal
+*.sqlite-shm
+data/auth.json
+data/.api-key
+data/chrome-profile/
+data/accounts/
+
+# Generated website workspaces
+workspaces/
+
+# Playwright artifacts
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Logs & misc
+*.log
+.DS_Store
+coverage/
+.vite/
