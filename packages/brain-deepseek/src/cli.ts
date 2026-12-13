@@ -15,18 +15,25 @@ async function probeWithFetch(): Promise<(snapshot: { cookies: Array<{ name: str
   };
 }
 
+function flagValue(name: string): string | null {
+  const argv = process.argv.slice(3);
+  const inline = argv.find((a) => a === `--${name}`);
+  if (inline) return argv[argv.indexOf(inline) + 1] ?? null;
+  const equals = argv.find((a) => a.startsWith(`--${name}=`));
+  return equals ? equals.split('=').slice(1).join('=') : null;
+}
+
 async function main(): Promise<void> {
   const command = process.argv[2] ?? 'help';
-  const profileArg = process.argv
-    .slice(3)
-    .filter((arg) => arg.startsWith('--profile'))
-    .map((arg) => arg.split('=')[1] ?? process.argv[process.argv.indexOf(arg) + 1])
-    .find((value) => Boolean(value)) ?? null;
-  const config = profileArg
-    ? loadBrainConfig({ loginProfileDir: resolveLoginProfileDir(profileArg) })
-    : loadBrainConfig();
+  const profileArg = flagValue('profile');
+  const cdpArg = flagValue('cdp');
+  const config = loadBrainConfig({
+    ...(profileArg ? { loginProfileDir: resolveLoginProfileDir(profileArg) } : {}),
+    ...(cdpArg ? { cdpEndpoint: cdpArg } : {}),
+  });
   if (command === 'login') {
     if (profileArg) console.log(`using system browser profile: ${config.loginProfileDir}`);
+    if (cdpArg) console.log(`connecting over CDP: ${config.cdpEndpoint}`);
     const store = defaultAuthStore(config.dataDir);
     const probe = await probeWithFetch();
     const snapshot = await acquireSnapshot({ config, store, probe, headless: false });

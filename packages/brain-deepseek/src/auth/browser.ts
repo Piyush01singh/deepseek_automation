@@ -83,9 +83,7 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
     try {
       // Reuse the system browser profile (already signed in to DeepSeek).
       context = await chromium.launchPersistentContext(systemProfile, {
-        channel: 'chrome',
-        headless: false,
-        viewport: { width: 1280, height: 800 },
+        ...stealthLaunchOptions(false),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -100,13 +98,11 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
   } else {
     // Persistent context is required to reuse the chrome-profile dir; passing
     // --user-data-dir to chromium.launch() is rejected by Playwright >= 1.49.
-    context = await chromium.launchPersistentContext(resolveUserDir(config), {
-      headless: options.headless ?? false,
-      viewport: { width: 1280, height: 800 },
-    });
+    context = await launchStealth(resolveUserDir(config), options.headless ?? false);
   }
   try {
     await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
       Object.defineProperty(window, '__dsa_wait_token', { value: true });
     });
     // Reuse the tab the persistent context already opened so the user sees
@@ -174,6 +170,37 @@ export async function connectCdp(cdpEndpoint: string): Promise<{ snapshot: AuthS
 
 function resolveUserDir(config: BrainConfig): string {
   return `${config.dataDir}/chrome-profile`;
+}
+
+/**
+ * Launch options that look like a normal user browser: real Chrome binary,
+ * no --enable-automation flag, and navigator.webdriver hidden. Bot checks
+ * (DeepSeek's slider CAPTCHA, AWS WAF) block stock automation browsers.
+ */
+function stealthLaunchOptions(headless: boolean): Parameters<typeof chromium.launchPersistentContext>[1] {
+  return {
+    channel: 'chrome',
+    headless,
+    viewport: { width: 1280, height: 800 },
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: ['--disable-blink-features=AutomationControlled'],
+  };
+}
+
+async function launchStealth(profileDir: string, headless: boolean) {
+  try {
+    return await chromium.launchPersistentContext(profileDir, stealthLaunchOptions(headless));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/executable doesn't exist|channel/i.test(message)) {
+      // Real Chrome not installed - fall back to the bundled Chromium
+      // (bot checks are more likely to trigger, but sign-in still works).
+      const options = stealthLaunchOptions(headless);
+      delete (options as { channel?: string }).channel;
+      return chromium.launchPersistentContext(profileDir, options);
+    }
+    throw error;
+  }
 }
 
 export async function acquireSnapshot(
