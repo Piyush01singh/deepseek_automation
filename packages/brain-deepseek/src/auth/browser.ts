@@ -50,6 +50,7 @@ export function serializeCookies(cookies: AuthCookie[]): string {
 }
 
 export interface BrowserAuthOptions {
+  verifyChat?: boolean;
   config: BrainConfig;
   store: AuthStore;
   headless?: boolean;
@@ -90,7 +91,7 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
     try {
       // Reuse the system browser profile (already signed in to DeepSeek).
       context = await chromium.launchPersistentContext(systemProfile, {
-        ...stealthLaunchOptions(false),
+        ...loginLaunchOptions(false),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -105,52 +106,49 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
   } else {
     // Persistent context is required to reuse the chrome-profile dir; passing
     // --user-data-dir to chromium.launch() is rejected by Playwright >= 1.49.
-    context = await launchStealth(resolveUserDir(config), options.headless ?? false);
+    context = await launchLoginBrowser(resolveUserDir(config), options.headless ?? false);
   }
   try {
-    await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-      Object.defineProperty(window, '__dsa_wait_token', { value: true });
-    });
     // Reuse the tab the persistent context already opened so the user sees
     // the DeepSeek page directly instead of a blank first tab.
     const page = context.pages()[0] ?? (await context.newPage());
     console.log(`[login] opening ${DEEPSEEK_ORIGIN} - sign in if prompted...`);
     await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    if (options.verifyChat) {
+      console.log('[verify] Send a short message in this tab. Complete any verification and wait for the reply.');
+      await page.waitForResponse(async response => {
+        if (response.url() !== DEEPSEEK_ORIGIN + '/api/v0/chat/completion' || !response.ok()) return false;
+        if (!response.headers()['content-type']?.includes('text/event-stream')) return false;
+        return /"response_message_id"/.test(await response.text().catch(() => ''));
+      }, { timeout: 600000 }).catch(() => {
+        throw new AuthError('No successful DeepSeek reply detected. Run pnpm brain:verify again.');
+      });
+    }
     const deadline = Date.now() + 10 * 60_000;
-    let announced = false;
     for (;;) {
-      const token = await page
-        .waitForFunction(() => window.localStorage.getItem('userToken') !== null, { timeout: 5_000 })
-        .then(() => page.evaluate(() => window.localStorage.getItem('userToken')))
-        .catch(() => null);
-      if (typeof token === 'string' && token.length > 0) {
-        // A stale token can sit in localStorage from a previous session;
-        // only accept it when DeepSeek's API confirms it is still valid.
-        const probe = await page
-          .evaluate(async () => {
-            const res = await fetch('/api/v0/users/current');
-            const json = (await res.json().catch(() => null)) as { code?: number } | null;
-            return { status: res.status, code: json?.code ?? null };
-          })
-          .catch(() => ({ status: 0, code: null }));
-        if (probe.status === 200 && probe.code === 0) break;
-        if (!announced) {
-          announced = true;
-          console.log('[login] existing token is no longer valid - waiting for you to sign in (up to 10 minutes)');
+      const token = await page.evaluate(origin => location.origin === origin
+        ? localStorage.getItem('userToken') : null, DEEPSEEK_ORIGIN).catch(() => null);
+      if (token) {
+        const valid = await page.evaluate(async ({ origin, authorization }) => {
+          if (location.origin !== origin) return false;
+          const res = await fetch(origin + '/api/v0/users/current', {
+            headers: { authorization },
+            signal: AbortSignal.timeout(8000),
+          });
+          return res.status === 200 && (await res.json()).code === 0;
+        }, { origin: DEEPSEEK_ORIGIN, authorization: authorizationFromUserToken(token) }).catch(() => false);
+        if (valid) {
+          const snapshot = snapshotFromBrowserState(token, await context.cookies(DEEPSEEK_ORIGIN));
+          store.save(snapshot);
+          return { snapshot };
         }
       }
       if (Date.now() > deadline) {
         throw new AuthError('login timed out before a valid userToken appeared');
       }
-      // If the SPA rendered blank or navigated away, bring it back. The user
-      // may close the login window while we wait; surface a clear message
-      // instead of Playwright's raw "Target page ... closed" error.
+      // Let external sign-in redirects complete without navigating away.
       try {
-        if (!page.url().startsWith(DEEPSEEK_ORIGIN)) {
-          await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => undefined);
-        }
-        await page.waitForTimeout(2_500);
+        await page.waitForTimeout(2000);
       } catch (error) {
         if (error instanceof AuthError) throw error;
         throw new AuthError(
@@ -158,10 +156,6 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
         );
       }
     }
-    console.log('[login] valid DeepSeek session detected - saving auth.json');
-    const snapshot = await captureFromContext(context);
-    store.save(snapshot);
-    return { snapshot };
   } finally {
     await context.close().catch(() => undefined);
   }
@@ -188,34 +182,20 @@ function resolveUserDir(config: BrainConfig): string {
   return `${config.dataDir}/chrome-profile`;
 }
 
-/**
- * Launch options that look like a normal user browser: real Chrome binary,
- * no --enable-automation flag, and navigator.webdriver hidden. Bot checks
- * (DeepSeek's slider CAPTCHA, AWS WAF) block stock automation browsers.
- */
-function stealthLaunchOptions(headless: boolean): Parameters<typeof chromium.launchPersistentContext>[1] {
-  return {
-    channel: 'chrome',
-    headless,
-    viewport: { width: 1280, height: 800 },
-    ignoreDefaultArgs: ['--enable-automation'],
-    args: ['--disable-blink-features=AutomationControlled'],
-  };
+function loginLaunchOptions(headless: boolean) {
+  // Let Chrome handle window resizing, display scaling and input coordinates.
+  return { channel: 'chrome', headless, viewport: null, chromiumSandbox: true };
 }
 
-async function launchStealth(profileDir: string, headless: boolean) {
+async function launchLoginBrowser(profileDir: string, headless: boolean) {
+  const options = loginLaunchOptions(headless);
   try {
-    return await chromium.launchPersistentContext(profileDir, stealthLaunchOptions(headless));
+    return await chromium.launchPersistentContext(profileDir, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (/executable doesn't exist|channel/i.test(message)) {
-      // Real Chrome not installed - fall back to the bundled Chromium
-      // (bot checks are more likely to trigger, but sign-in still works).
-      const options = stealthLaunchOptions(headless);
-      delete (options as { channel?: string }).channel;
-      return chromium.launchPersistentContext(profileDir, options);
-    }
-    throw error;
+    if (!/executable doesn't exist|channel/i.test(message)) throw error;
+    const { channel, ...fallback } = options;
+    return chromium.launchPersistentContext(profileDir, fallback);
   }
 }
 
@@ -230,8 +210,10 @@ export async function acquireSnapshot(
     try {
       const { snapshot, browser } = await connectCdp(config.cdpEndpoint);
       await browser.close().catch(() => undefined);
-      store.save(snapshot);
-      return snapshot;
+      if (await probe(snapshot)) {
+        store.save(snapshot);
+        return snapshot;
+      }
     } catch {
       // fall through to visible login
     }

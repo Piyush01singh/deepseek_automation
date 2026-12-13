@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { createAccumulator, accumulate, parseFragment, splitSseLines } from './sse.js';
+import { createAccumulator, accumulate, parseFragment, splitSseLines, completionFragments } from './sse.js';
+
+it('keeps the initial response text and excludes the generated session title', () => {
+  const acc = createAccumulator();
+  const stream = [
+    'data: {"v":{"response":{"message_id":2,"fragments":[{"type":"RESPONSE","content":"Hel"}]}}}',
+    'data: {"p":"response/fragments/-1/content","o":"APPEND","v":"lo"}',
+    'event: title\ndata: {"content":"Example title"}',
+  ].join('\n\n');
+  for (const part of completionFragments(stream)) accumulate(acc, part);
+  expect(acc).toMatchObject({ messageId: '2', content: 'Hello' });
+});
 
 describe('splitSseLines', () => {
   it('splits complete lines and buffers partial ones', () => {

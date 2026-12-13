@@ -26,6 +26,7 @@ export function splitSseLines(chunk: string, buffer: { value: string }): ParsedS
 }
 
 function segmentKindForPath(path: string | undefined, current: SegmentKind): SegmentKind {
+  if (path?.endsWith('/fragments/-1/content')) return current;
   if (!path) return current;
   const upper = path.toUpperCase();
   if (upper.includes('REASONING') || upper.includes('THINK')) return 'reasoning';
@@ -60,6 +61,10 @@ function parseSingle(raw: string, state: { segment: SegmentKind }): SseFragment 
   } catch {
     return null;
   }
+  return parseRecord(obj, state);
+}
+
+function parseRecord(obj: unknown, state: { segment: SegmentKind }): SseFragment | null {
   if (obj === null || typeof obj !== 'object') return null;
   const record = obj as Record<string, unknown>;
 
@@ -82,7 +87,7 @@ function parseSingle(raw: string, state: { segment: SegmentKind }): SseFragment 
     let hasMeta = false;
     for (const item of value) {
       if (item !== null && typeof item === 'object') {
-        const fragment = parseSingle(JSON.stringify(item), state);
+        const fragment = parseRecord(item, state);
         if (!fragment) continue;
         if (fragment.messageId) {
           merged.messageId = fragment.messageId;
@@ -162,6 +167,32 @@ export function parseFragment(raw: string, state: { segment: SegmentKind }): Sse
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed === '[DONE]') return null;
   return parseSingle(trimmed, state);
+}
+
+/** A completion can start with text embedded in the response metadata. */
+export function* completionFragments(body: string): Generator<SseFragment> {
+  const state: { segment: SegmentKind } = { segment: 'content' };
+  for (const event of body.split(/\r?\n\r?\n/)) {
+    if (/^event:\s*(title|update_session|close)\s*$/m.test(event)) continue;
+    for (const line of splitSseLines(event + '\n', { value: '' })) {
+      if (!line.data || line.data === '[DONE]') continue;
+      let record;
+      try {
+        record = JSON.parse(line.data);
+      } catch {
+        continue;
+      }
+      const fragment = parseRecord(record, state);
+      if (fragment) yield fragment;
+      const parts = record?.p === 'response/fragments' ? record.v : record?.v?.response?.fragments;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        if (part?.type !== 'THINK' && part?.type !== 'RESPONSE') continue;
+        state.segment = part.type === 'THINK' ? 'reasoning' : 'content';
+        if (typeof part.content === 'string') yield { kind: state.segment, text: part.content };
+      }
+    }
+  }
 }
 
 export interface StreamAccumulator {

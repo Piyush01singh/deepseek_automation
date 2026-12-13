@@ -63,6 +63,7 @@ export class CheckpointManager {
   async rollbackTo(hash: string): Promise<void> {
     const valid = new RegExp(/^[0-9a-fA-F]{7,40}$/).test(hash);
     if (!valid) throw new CheckpointError(`invalid commit hash: ${hash}`);
+    if (!existsSync(join(this.root, '.git'))) throw new CheckpointError(`unknown commit: ${hash}`);
     const exists = await this.git.raw(['cat-file', '-t', hash]).catch(() => '');
     if (exists.trim() !== 'commit') throw new CheckpointError(`unknown commit: ${hash}`);
     await this.git.reset(['--hard', hash]);
@@ -70,7 +71,7 @@ export class CheckpointManager {
   }
 
   async listCheckpoints(limit = 50): Promise<Checkpoint[]> {
-    await this.ensureRepo();
+    if (!existsSync(join(this.root, '.git'))) return [];
     try {
       const log: LogResult = await this.git.log({ maxCount: limit });
       return log.all.map((entry) => ({

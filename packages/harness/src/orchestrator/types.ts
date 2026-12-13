@@ -4,6 +4,7 @@ import type { Db } from '@deepseek-automation/shared';
 import type { VerificationResult } from '../verifier/verifier.js';
 
 export interface OrchestratorOptions {
+  followUp?: boolean;
   prompt: string;
   template: string;
   outDir: string;

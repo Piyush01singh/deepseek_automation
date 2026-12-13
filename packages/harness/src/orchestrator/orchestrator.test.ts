@@ -151,4 +151,21 @@ describe('runBuildPipeline (mock brain, static-html template)', () => {
     expect(existsSync(join(out, 'PLAN.md'))).toBe(true);
     expect(existsSync(join(out, 'package.json'))).toBe(false);
   }, 30_000);
+
+  it('keeps prior changes when a follow-up edits other files', async () => {
+    const out = tempOut();
+    created.push(out);
+    const ws = new Workspace(out);
+    ws.writeFile('index.html', '<main>Keep this</main>');
+    ws.writeFile('PLAN.md', PLAN);
+    const edit = '<write_file path="theme.css">body { color: red; }</write_file><phase_complete summary="styled" />';
+    const { brain, messages } = makeScriptedBrain([edit]);
+    const result = await runBuildPipeline({ prompt: 'add theme.css', template: 'static-html', outDir: out,
+      brain, followUp: true, skipBrowser: true, skipInstall: true });
+    expect(result.ok).toBe(true);
+    expect(ws.readFile('index.html')).toContain('Keep this');
+    expect(ws.readFile('theme.css')).toContain('red');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain('Keep this');
+  });
 });

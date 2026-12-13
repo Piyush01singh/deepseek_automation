@@ -62,12 +62,26 @@ describe('studio app', () => {
       runner,
       previews: new PreviewManager(),
       workspacesDir,
+      editFile: async ({ content, instruction }) => content + instruction,
+      ask: async message => 'Answer to ' + message,
+      editFiles: async ({ files }) => files.map(file => file.content.toUpperCase()),
       brainStatus: () => ({ authed: true, message: 'session ok', dataDir: workspacesDir }),
       brainLogin: async () => ({ ok: true, message: 'logged in' }),
     });
     closeFns.push((): void => closeDatabase(db));
     return app;
   }
+
+  it('edits a standalone attachment and rejects binary input', async () => {
+    const app = makeApp(fakePipeline([]));
+    const send = (content: string) => app.request('/api/file/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'new.txt', content, instruction: ' world' }),
+    });
+    expect((await send('a\0b')).status).toBe(400);
+    expect(await (await send('hello')).json()).toEqual({ content: 'hello world' });
+  });
 
   beforeAll(() => {
     tempRoot = mkdtempSync(join(tmpdir(), 'studio-'));
@@ -91,6 +105,29 @@ describe('studio app', () => {
       body: JSON.stringify({ prompt: 'x', template: 'nope' }),
     });
     expect(badTemplate.status).toBe(400);
+  });
+
+  it('answers questions and edits multiple files without starting projects', async () => {
+    const app = makeApp(fakePipeline([]));
+    const send = (path: string, data: unknown) => app.request(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    });
+    const before = await (await app.request('/api/projects')).text();
+    expect(await (await send('/api/chat', { message: 'What is AI?' })).json()).toEqual({ answer: 'Answer to What is AI?' });
+    expect((await send('/api/chat', { message: '  ' })).status).toBe(400);
+    const files = [{ name: 'first.txt', content: 'one' }, { name: 'second.txt', content: 'two' }];
+    expect(await (await send('/api/files/edit', { files, instruction: 'uppercase' })).json()).toEqual({ contents: ['ONE', 'TWO'] });
+    expect((await send('/api/files/edit', { files: [null], instruction: 'uppercase' })).status).toBe(400);
+    expect(await (await app.request('/api/projects')).text()).toBe(before);
+  });
+
+  it('returns empty history when the workspace is not initialized', async () => {
+    const app = makeApp(fakePipeline([]));
+    const created = await app.request('/api/projects', { method: 'POST', body: JSON.stringify({ prompt: 'fresh' }) });
+    const { project } = await created.json() as { project: { id: string } };
+    const res = await app.request('/api/projects/' + project.id + '/checkpoints');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ checkpoints: [] });
   });
 
   it('creates a project, runs the pipeline, and streams events', async () => {

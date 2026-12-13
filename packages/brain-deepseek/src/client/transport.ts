@@ -1,6 +1,6 @@
 import type { Page, BrowserContext } from 'playwright';
 import type { ModelKey } from './models.js';
-import { parseFragment, splitSseLines, createAccumulator, accumulate, type StreamAccumulator } from './sse.js';
+import { completionFragments, createAccumulator, accumulate, type StreamAccumulator } from './sse.js';
 import { fetchPowChallenge, solvePow, encodePowHeader } from '../pow/solver.js';
 import { UpstreamError, RateLimitError, isRateLimitText } from '../errors.js';
 
@@ -34,6 +34,20 @@ export interface SendMessageResult {
   accumulator: StreamAccumulator;
   rawSse: string;
 }
+
+export function checkCompletionResponse(body: string): void {
+  if (!body.trimStart().startsWith('{')) return;
+  let result;
+  try { result = JSON.parse(body); } catch { return; }
+  if (result?.code === 40303 || result?.msg === 'CHALLENGE_REQUIRED') {
+    throw new UpstreamError(403, 'DeepSeek requires human verification. Run pnpm brain:verify, send a short message in Chrome and complete verification, then retry.');
+  }
+  if (result?.code) {
+    throw new UpstreamError(200, `DeepSeek rejected the request (${result.code}): ${String(result.msg ?? 'unknown error').slice(0, 180)}`);
+  }
+}
+
+const clientVersions = new WeakMap<Page, string>();
 
 export interface BrainTransport {
   createSession(): Promise<{ chatSessionId: string }>;
@@ -86,10 +100,13 @@ export class PlaywrightTransport implements BrainTransport {
     const powHeader = encodePowHeader(solution);
 
     const raw = await this.page.evaluate(
-      async ({ body, pow, auth }) => {
+      async ({ body, pow, auth, version }) => {
         const res = await fetch('/api/v0/chat/completion', {
           method: 'POST',
+          signal: AbortSignal.timeout(180000),
           headers: {
+            'x-client-version': version,
+            'x-client-platform': 'web',
             'content-type': 'application/json',
             'x-ds-pow-response': pow,
             ...(auth ? { authorization: auth } : {}),
@@ -123,6 +140,7 @@ export class PlaywrightTransport implements BrainTransport {
           model_mode: params.model === 'deepseek-v4-pro' ? 'expert' : 'default',
         },
         pow: powHeader,
+        version: clientVersions.get(this.page) ?? '2.10.2',
         auth: this.authorization ?? null,
       },
     );
@@ -136,15 +154,13 @@ export class PlaywrightTransport implements BrainTransport {
     if (raw.status !== 200) {
       throw new UpstreamError(raw.status, `chat/completion failed: ${raw.body.slice(0, 300)}`);
     }
-    if (isRateLimitText(raw.body)) {
+    checkCompletionResponse(raw.body);
+    if (!raw.body.includes('data:') && isRateLimitText(raw.body)) {
       throw new RateLimitError(`chat/completion rate limited: ${raw.body.slice(0, 200)}`);
     }
 
     const accumulator = createAccumulator();
-    const buffer = { value: '' };
-    for (const line of splitSseLines(raw.body, buffer)) {
-      const fragment = parseFragment(line.data, { segment: 'content' });
-      if (!fragment) continue;
+    for (const fragment of completionFragments(raw.body)) {
       accumulate(accumulator, fragment);
       if (fragment.text && fragment.kind !== 'meta' && params.onChunk) {
         params.onChunk(fragment.kind, fragment.text);
@@ -164,8 +180,13 @@ export async function newAuthedPage(context: BrowserContext, userToken: string, 
     })),
   );
   const page = await context.newPage();
+  page.on('request', request => {
+    if (!request.url().startsWith('https://chat.deepseek.com/api/')) return;
+    const version = request.headers()['x-client-version'];
+    if (version && /^\d+\.\d+\.\d+$/.test(version)) clientVersions.set(page, version);
+  });
   await page.addInitScript((token) => {
-    window.localStorage.setItem('userToken', token);
+    if (location.origin === 'https://chat.deepseek.com') window.localStorage.setItem('userToken', token);
   }, userToken);
   await page.goto('https://chat.deepseek.com', { waitUntil: 'domcontentloaded', timeout: 45_000 });
   return page;

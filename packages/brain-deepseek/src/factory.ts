@@ -23,15 +23,20 @@ export async function createDeepSeekClientFromConfig(config: BrainConfig): Promi
   if (pool.size === 0) pool.register('default', snapshot);
 
   const browser = await chromium.launch({ headless: config.headless });
-  const context = await browser.newContext();
-  const picked = pool.pick();
-  const auth = picked?.snapshot ?? snapshot;
-  const page = await newAuthedPage(context, auth.userToken, auth.cookies);
-  const transport = new PlaywrightTransport(page, authorizationFromUserToken(auth.userToken));
-  const client = new DeepSeekBrainClient({
-    config,
-    transport,
-    accountKey: picked?.label ?? 'default',
-  });
-  return { client, browser, context, page };
+  try {
+    const context = await browser.newContext();
+    const picked = pool.pick();
+    const auth = picked?.snapshot ?? snapshot;
+    const page = await newAuthedPage(context, auth.userToken, auth.cookies);
+    const transport = new PlaywrightTransport(page, authorizationFromUserToken(auth.userToken));
+    const client = new DeepSeekBrainClient({
+      config,
+      transport,
+      accountKey: picked?.label ?? 'default',
+    });
+    return { client, browser, context, page };
+  } catch (error) {
+    await browser.close().catch(() => undefined);
+    throw error;
+  }
 }

@@ -54,6 +54,20 @@ async function json<T>(response: Response | Promise<Response>): Promise<T> {
 }
 
 export const api = {
+  ask: (message: string): Promise<{ answer: string }> =>
+    json(fetch('/api/chat', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message }),
+    })),
+  editFiles: (files: Array<{ name: string; content: string }>, instruction: string): Promise<{ contents: string[] }> =>
+    json(fetch('/api/files/edit', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ files, instruction }),
+    })),
+  editFile: (name: string, content: string, instruction: string): Promise<{ content: string }> =>
+    json(fetch('/api/file/edit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, content, instruction }),
+    })),
   listProjects: (): Promise<{ projects: Project[] }> => json(fetch('/api/projects')),
   getProject: (id: string): Promise<{ project: Project; previewUrl: string | null }> =>
     json(fetch(`/api/projects/${id}`)),

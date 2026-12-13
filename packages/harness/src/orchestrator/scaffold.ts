@@ -58,7 +58,7 @@ export async function installDependencies(workspaceRoot: string): Promise<{ ok: 
   if (!hasDependencies(workspaceRoot)) {
     return { ok: true, output: 'no dependencies declared - install skipped' };
   }
-  const result = await runCommand('pnpm install --prefer-offline', {
+  const result = await runCommand('pnpm install --ignore-workspace --prefer-offline', {
     cwd: workspaceRoot,
     timeoutMs: 300_000,
   });

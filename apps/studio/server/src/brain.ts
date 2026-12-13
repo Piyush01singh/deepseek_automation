@@ -14,7 +14,7 @@ export interface BrainStatus {
 }
 
 const STATUS_CACHE_TTL_MS = 30_000;
-let cachedStatus: { at: number; result: BrainStatus } | null = null;
+let cachedStatus: { at: number; token: string | null; result: BrainStatus } | null = null;
 
 /** Testing hook: clears the live-status cache. */
 export function resetBrainStatusCache(): void {
@@ -61,7 +61,7 @@ export async function defaultBrainStatus(dataDir?: string): Promise<BrainStatus>
   if (!base.authed) return base;
 
   const now = Date.now();
-  if (cachedStatus && now - cachedStatus.at < STATUS_CACHE_TTL_MS) {
+  if (cachedStatus && cachedStatus.token === userToken && now - cachedStatus.at < STATUS_CACHE_TTL_MS) {
     return { ...cachedStatus.result, dataDir: base.dataDir };
   }
 
@@ -85,7 +85,7 @@ export async function defaultBrainStatus(dataDir?: string): Promise<BrainStatus>
     const message = error instanceof Error ? error.message : String(error);
     result = { ...base, authed: false, message: `could not reach DeepSeek to verify session: ${message}` };
   }
-  cachedStatus = { at: now, result };
+  cachedStatus = { at: now, token: userToken, result };
   return { ...result, dataDir: base.dataDir };
 }
 
@@ -99,6 +99,7 @@ export async function defaultBrainLogin(): Promise<{ ok: boolean; message: strin
     probe: async (auth) => {
       try {
         const res = await fetch(`${DEEPSEEK_ORIGIN}/api/v0/users/current`, {
+          signal: AbortSignal.timeout(8000),
           headers: {
             cookie: auth.cookies.map((c) => `${c.name}=${c.value}`).join('; '),
             authorization: authorizationFromUserToken(auth.userToken),
@@ -110,5 +111,6 @@ export async function defaultBrainLogin(): Promise<{ ok: boolean; message: strin
       }
     },
   });
+  resetBrainStatusCache();
   return { ok: Boolean(snapshot.userToken), message: 'login captured and saved to data/auth.json' };
 }

@@ -6,6 +6,7 @@ import { runBuildPipeline } from '@deepseek-automation/harness';
 import type { EventBus } from './bus.js';
 
 export interface RunPipelineArgs {
+  followUp?: boolean;
   prompt: string;
   template: string;
   outDir: string;
@@ -21,6 +22,7 @@ export const defaultRunPipeline: RunPipelineFn = async (args) => {
   const handle = await createDeepSeekClientFromConfig(loadBrainConfig({}));
   try {
     return await runBuildPipeline({
+      followUp: args.followUp,
       prompt: args.prompt,
       template: args.template,
       outDir: args.outDir,
@@ -50,6 +52,7 @@ export class ProjectRunner {
     const prompt = followUp ? `${project.prompt}\n\nFollow-up request: ${followUp}` : project.prompt;
     void this.deps
       .runPipeline({
+        followUp: Boolean(followUp),
         prompt,
         template: project.template,
         outDir: project.workspacePath,
@@ -68,9 +71,12 @@ export class ProjectRunner {
           runId: 'server',
           ts: new Date().toISOString(),
           type: 'error',
-          message: `runner crashed: ${message}`,
+          message,
         });
         updateProject(this.deps.db, project.id, { status: 'failed' });
+        this.deps.bus.publish(project.id, {
+          runId: 'server', ts: new Date().toISOString(), type: 'run_status', status: 'failed', message,
+        });
       })
       .finally(() => {
         this.busy.delete(project.id);

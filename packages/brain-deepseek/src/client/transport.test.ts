@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PlaywrightTransport } from './transport.js';
+import { PlaywrightTransport, checkCompletionResponse } from './transport.js';
 import { UpstreamError } from '../errors.js';
 
 function pageWithCreateResponse(response: { status: number; sessionId: string | null; body: string }) {
@@ -9,6 +9,11 @@ function pageWithCreateResponse(response: { status: number; sessionId: string | 
 }
 
 describe('PlaywrightTransport.createSession', () => {
+  it('explains verification and version errors inside successful HTTP responses', () => {
+    expect(() => checkCompletionResponse('{"code":40303,"msg":"CHALLENGE_REQUIRED"}')).toThrow(/brain:verify/);
+    expect(() => checkCompletionResponse('{"code":40005,"msg":"CLIENT_VERSION_TOO_LOW"}')).toThrow(/CLIENT_VERSION_TOO_LOW/);
+    expect(() => checkCompletionResponse('event: ready\ndata: {"response_message_id":2}')).not.toThrow();
+  });
   it('returns the chat session id on success', async () => {
     const page = pageWithCreateResponse({ status: 200, sessionId: 'cs-123', body: '{"data":{}}' });
     const transport = new PlaywrightTransport(page as never);

@@ -13,9 +13,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "brain:login": "tsx packages/brain-deepseek/src/cli.ts login",
+    "brain:verify": "tsx packages/brain-deepseek/src/cli.ts verify",
     "brain:start": "tsx packages/brain-deepseek/src/cli.ts start",
     "build-site": "tsx packages/harness/src/cli.ts",
-    "studio": "tsx apps/studio/server/src/main.ts"
+    "studio": "pnpm --dir apps/studio build && tsx apps/studio/server/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

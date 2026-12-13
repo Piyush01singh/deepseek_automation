@@ -1,6 +1,6 @@
 import { loadBrainConfig, resolveLoginProfileDir } from './config.js';
 import { defaultAuthStore } from './auth/store.js';
-import { acquireSnapshot, DEEPSEEK_ORIGIN, probeAuth } from './auth/browser.js';
+import { acquireSnapshot, DEEPSEEK_ORIGIN, interactiveLogin, probeAuth } from './auth/browser.js';
 import { createBrainHttpServer } from './server/http.js';
 
 async function probeWithFetch(): Promise<
@@ -35,6 +35,11 @@ async function main(): Promise<void> {
     ...(profileArg ? { loginProfileDir: resolveLoginProfileDir(profileArg) } : {}),
     ...(cdpArg ? { cdpEndpoint: cdpArg } : {}),
   });
+  if (command === 'verify') {
+    await interactiveLogin({ config, store: defaultAuthStore(config.dataDir), verifyChat: true });
+    console.log('DeepSeek replied. Session saved. Retry your request in Studio.');
+    return;
+  }
   if (command === 'login') {
     if (profileArg) console.log(`using system browser profile: ${config.loginProfileDir}`);
     if (cdpArg) console.log(`connecting over CDP: ${config.cdpEndpoint}`);
@@ -58,7 +63,7 @@ async function main(): Promise<void> {
     process.on('SIGTERM', () => void shutdown());
     return;
   }
-  console.log('usage: brain-cli <login|start>');
+  console.log('usage: brain-cli <login|verify|start>');
   process.exitCode = command === 'help' ? 0 : 1;
 }
 

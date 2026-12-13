@@ -1,6 +1,7 @@
 {
   "name": "generated-nextjs-tailwind",
   "private": true,
+  "packageManager": "pnpm@10.34.6",
   "version": "0.1.0",
   "scripts": {
     "dev": "next dev",

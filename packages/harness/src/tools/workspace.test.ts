@@ -21,6 +21,9 @@ afterEach(() => {
 });
 
 describe('Workspace path confinement', () => {
+  it('keeps generated edits out of repository metadata', () => {
+    expect(() => ws.writeFile('.git/config', 'unexpected')).toThrow(WorkspaceError);
+  });
   it('writes and reads files inside the root', () => {
     ws.writeFile('src/components/Hero.tsx', 'export const Hero = () => null;\n');
     expect(ws.fileExists('src/components/Hero.tsx')).toBe(true);

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { FileEditor } from './FileEditor';
 import { PHASES, type SseEvent } from '../api';
 
 export interface ExecutionDrawerProps {
@@ -115,6 +116,7 @@ export function ExecutionDrawer(props: ExecutionDrawerProps) {
       </div>
 
       <div className="border-t border-neutral-800 p-3">
+        <FileEditor />
         <textarea
           value={props.prompt}
           onChange={(e) => props.onPromptChange(e.target.value)}

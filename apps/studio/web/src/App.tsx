@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, openEventStream, type Checkpoint, type Project, type SseEvent } from './api';
 import { Sidebar } from './components/Sidebar';
+import { Chat } from './components/Chat';
 import { Preview } from './components/Preview';
 import { ExecutionDrawer } from './components/ExecutionDrawer';
 
@@ -23,6 +24,7 @@ const EMPTY_TRACE: ProjectTrace = {
 };
 
 export default function App() {
+  const [chat, setChat] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -35,6 +37,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const closeStreamRef = useRef<(() => void) | null>(null);
 
+  const activeId = useRef<string | null>(null);
   const refreshProjects = useCallback(async (): Promise<void> => {
     const { projects: list } = await api.listProjects();
     setProjects(list);
@@ -43,7 +46,7 @@ export default function App() {
   const refreshCheckpoints = useCallback(async (projectId: string): Promise<void> => {
     try {
       const { checkpoints: list } = await api.checkpoints(projectId);
-      setCheckpoints(list);
+      if (activeId.current === projectId) setCheckpoints(list);
     } catch {
       setCheckpoints([]);
     }
@@ -51,6 +54,7 @@ export default function App() {
 
   const selectProject = useCallback(
     async (id: string | null): Promise<void> => {
+      activeId.current = id;
       closeStreamRef.current?.();
       closeStreamRef.current = null;
       setTrace(EMPTY_TRACE);
@@ -59,8 +63,10 @@ export default function App() {
       setSelectedId(id);
       if (!id) return;
       const detail = await api.getProject(id);
+      if (activeId.current !== id) return;
       setPreviewUrl(detail.previewUrl ?? null);
       if (detail.project.status !== 'creating') await refreshCheckpoints(id);
+      if (activeId.current !== id) return;
       closeStreamRef.current = openEventStream(id, (event) => handleEvent(event, id));
     },
     [refreshCheckpoints],
@@ -69,7 +75,7 @@ export default function App() {
   const handleEvent = (event: SseEvent, projectId: string): void => {
     setTrace((prev) => reduceTrace(prev, event));
     if (event.type === 'checkpoint') void refreshCheckpoints(projectId);
-    if (event.type === 'run_status' && (event.status === 'completed' || event.status === 'failed' || event.status === 'needs_user_input')) {
+    if (event.type === 'run_status') {
       void refreshProjects();
     }
   };
@@ -153,11 +159,13 @@ export default function App() {
         checkpoints={checkpoints}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
-        onSelect={(id) => void selectProject(id || null)}
+        onChat={() => { setChat(true); void selectProject(null); }}
+        onSelect={(id) => { setChat(false); void selectProject(id || null); }}
         onRollback={(commit) => void rollback(commit)}
         onLogin={() => void doLogin()}
       />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <div className={chat ? 'flex min-w-0 flex-1' : 'hidden'}><Chat /></div>
+      {!chat && <main className="flex min-w-0 flex-1 flex-col">
         {selected && (
           <div className="flex items-center gap-2 border-b border-neutral-800 bg-neutral-950 px-3 py-1.5 text-xs text-neutral-400">
             <span className="font-medium text-neutral-200">{selected.name}</span>
@@ -204,7 +212,7 @@ export default function App() {
             <span className="text-[10px] text-neutral-500">verification: {hasVerdict ? 'checks shown in drawer' : 'pending'}</span>
           </div>
         )}
-      </main>
+      </main>}
     </div>
   );
 }
@@ -224,12 +232,13 @@ function reduceTrace(prev: ProjectTrace, event: SseEvent): ProjectTrace {
         ...prev,
         fileChanges: [...prev.fileChanges, { path: event.path ?? '', op: event.op ?? 'write', diff: event.diff }],
       };
+    case 'error':
     case 'tool_log':
       return { ...prev, logs: [...prev.logs, event.message ?? ''].slice(-200) };
     case 'verification':
       return { ...prev, verification: { passed: event.passed ?? false, report: event.report ?? '' } };
     case 'run_status':
-      return event.status === 'running' ? EMPTY_TRACE : prev;
+      return event.status === 'running' ? EMPTY_TRACE : { ...prev, activePhase: null };
     default:
       return prev;
   }

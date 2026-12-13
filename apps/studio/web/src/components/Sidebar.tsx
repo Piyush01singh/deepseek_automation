@@ -19,6 +19,7 @@ export interface SidebarProps {
   onToggleCollapse: () => void;
   onSelect: (id: string) => void;
   onRollback: (commit: string) => void;
+  onChat: () => void;
   onLogin: () => void;
 }
 
@@ -59,7 +60,10 @@ export function Sidebar(props: SidebarProps) {
           «
         </button>
       </div>
-      <div className="px-3">
+      <div className="space-y-2 px-3">
+        <button onClick={props.onChat} className="w-full rounded-md border border-neutral-700 py-2 hover:bg-neutral-800">
+          Chat &amp; files
+        </button>
         <button
           onClick={() => props.onSelect('')}
           className="w-full rounded-md bg-white px-3 py-1.5 font-medium text-neutral-900 hover:bg-neutral-200"

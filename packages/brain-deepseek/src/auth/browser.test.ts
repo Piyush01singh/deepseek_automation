@@ -1,4 +1,48 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { chromium } from 'playwright';
+import { acquireSnapshot, interactiveLogin } from './browser.js';
+import { AuthStore, tempAuthFile } from './store.js';
+import { loadBrainConfig } from '../config.js';
+
+it.each([false, true])('verifies the browser token before saving a new login (verifyChat=%s)', async verifyChat => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext();
+  const store = new AuthStore(tempAuthFile());
+  const launch = vi.spyOn(chromium, 'launchPersistentContext').mockResolvedValue(context);
+  try {
+    await context.route('https://chat.deepseek.com/**', async route => {
+      if (route.request().url().endsWith('/chat/completion')) {
+        await route.fulfill({ contentType: 'text/event-stream', body: 'data: {"response_message_id":2}\n\n' });
+      } else if (route.request().url().endsWith('/users/current')) {
+        if (route.request().headers().authorization !== 'Bearer tok-123') {
+          await context.close();
+          return;
+        }
+        await route.fulfill({ json: { code: 0 } });
+      } else {
+        await route.fulfill({ contentType: 'text/html', body:
+          '<script>localStorage.userToken=JSON.stringify({value:"tok-123"})</script>' });
+      }
+    });
+    const login = interactiveLogin({ config: loadBrainConfig(), store, verifyChat });
+    if (verifyChat) {
+      const page = await context.waitForEvent('page');
+      await page.waitForURL('https://chat.deepseek.com/');
+      expect(store.load()).toBeNull();
+      await page.evaluate(async () => { await fetch('/api/v0/chat/completion'); });
+    }
+    await login;
+    expect(store.load()?.userToken).toBe('{"value":"tok-123"}');
+    const saved = await acquireSnapshot({ config: loadBrainConfig(), store, probe: async () => true });
+    expect(saved.userToken).toBe('{"value":"tok-123"}');
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(launch.mock.calls[0]?.[1]).toMatchObject({ chromiumSandbox: true, viewport: null });
+  } finally {
+    launch.mockRestore();
+    store.delete();
+    await browser.close();
+  }
+});
 import { parseAuthProbe, probeAuth, serializeCookies } from './browser.js';
 import type { AuthSnapshot } from './store.js';
 

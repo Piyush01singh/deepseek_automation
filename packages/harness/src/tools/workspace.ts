@@ -30,6 +30,9 @@ export class Workspace {
       throw new WorkspaceError(`path escapes workspace root: ${relativePath}`);
     }
     const rel = relative(this.root, candidate);
+    if (rel.split(sep).some(part => part.toLowerCase() === '.git')) {
+      throw new WorkspaceError('Cannot edit Git metadata');
+    }
     if (rel.startsWith('..') || isAbsolute(rel)) {
       throw new WorkspaceError(`path escapes workspace root: ${relativePath}`);
     }
@@ -41,9 +44,9 @@ export class Workspace {
     let current = candidate;
     const rootReal = this.safeRealpath(this.root);
     while (current !== this.root && current !== dirname(current)) {
-      if (existsSync(current) && lstatSync(current).isSymbolicLink()) {
+      if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
         const target = this.safeRealpath(current);
-        if (!target.startsWith(rootReal)) {
+        if (!existsSync(current) || (target !== rootReal && !target.startsWith(rootReal + sep))) {
           throw new WorkspaceError(`symlink escape detected: ${current} -> ${target}`);
         }
       }
@@ -51,7 +54,7 @@ export class Workspace {
     }
     if (existsSync(candidate)) {
       const real = this.safeRealpath(candidate);
-      if (!real.startsWith(rootReal)) {
+      if (real !== rootReal && !real.startsWith(rootReal + sep)) {
         throw new WorkspaceError(`symlink escape detected: ${candidate} -> ${real}`);
       }
     }

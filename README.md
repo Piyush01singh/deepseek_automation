@@ -78,11 +78,27 @@ cd workspaces/tea-shop && git log --oneline
 ## Run the Studio dashboard
 
 ```bash
-pnpm studio     # backend on http://127.0.0.1:4311
-cd apps/studio && pnpm dev   # frontend on http://4310 (proxies /api to 4311)
+pnpm studio
 ```
 
-Create a project from the sidebar, watch the phase stepper and DeepThink
+Open http://127.0.0.1:4311 after the build finishes. Studio serves the dashboard
+and API together. Use **Login** when signed out. A valid saved session is reused on launch.
+
+**Chat & files** opens by default. Questions use DeepSeek Flash and never start
+a project. Recent messages stay in this tab and are included for follow-up
+questions. **New chat** clears the conversation in Studio.
+
+For **Attach files to edit**, select up to 12 UTF-8 text or source files totaling
+32 KiB. **Request edit** sends all selected names, drafts and instructions to
+DeepSeek. Review each changed tab, then use **Save as…** or **Download** for
+each file you want to keep. Closing the editor discards unsaved drafts.
+
+If DeepSeek requests human verification while signed in, run `pnpm brain:verify`
+from the repository root. In the Chrome window, send a short message, complete
+any verification manually, and wait for the command to confirm a reply. Retry
+in Studio. DeepSeek may require verification again for another session.
+
+Choose **New Website** to create a project. Watch the phase stepper and DeepThink
 reasoning live, inspect file diffs, start an iframe preview (desktop/tablet/mobile),
 and roll the workspace back to any git checkpoint with one click.
 
@@ -107,7 +123,7 @@ pnpm test
 - **`No auth snapshot at data/auth.json`** — run `pnpm brain:login` first, or check
   `GET /api/brain/status` in Studio.
 - **Session expired / 401 from DeepSeek** — re-run `pnpm brain:login`; snapshots are
-  probed at startup and refreshed through the login flow.
+  checked on startup. Complete verification manually if requested.
 - **`429` / "Server busy" / "Messages too frequent"** — the transport cools the
   account down (default 60s) and retries with bounded exponential backoff. Add more
   accounts to `data/accounts/` to spread load.

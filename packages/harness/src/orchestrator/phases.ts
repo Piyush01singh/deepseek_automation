@@ -70,10 +70,12 @@ export async function runBuildPhase(
       break;
     }
     const tree = await workspaceTree(runner.workspace.root);
-    const files = collectExistingFiles(runner.workspace, options.plan, 4);
+    const files = collectExistingFiles(runner.workspace, options.plan, options.followUp ? 12 : 4);
     const { parsed } = await runner.runBrainTurn(
       buildTurnPrompt({
-        userPrompt: options.prompt,
+        userPrompt: options.followUp
+          ? options.prompt + '\nEdit the existing files now. Preserve unrelated changes. File presence does not mean this request is complete.'
+          : options.prompt,
         plan: options.plan,
         tree,
         files,

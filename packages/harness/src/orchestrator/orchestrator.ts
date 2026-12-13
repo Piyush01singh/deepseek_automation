@@ -57,9 +57,10 @@ export async function runBuildPipeline(options: OrchestratorOptions): Promise<Or
   };
 
   try {
-    const plan = await runPlanPhase(runner, base, options);
+    const editing = options.followUp && workspace.fileExists('PLAN.md');
+    const plan = editing ? workspace.readFile('PLAN.md') : await runPlanPhase(runner, base, options);
     base.phase = 'SCAFFOLD';
-    if (!options.dryRun) {
+    if (!options.dryRun && !editing) {
       await scaffoldPhase(options, templatesRoot, workspace, checkpoints, base);
     }
 
@@ -85,6 +86,10 @@ export async function runBuildPipeline(options: OrchestratorOptions): Promise<Or
     }
 
     result.ok = verification.passed;
+    if (result.ok) {
+      const commit = await checkpoints.checkpoint('verified build');
+      base.emit(makeEvent('checkpoint', { runId, phase: 'VERIFY', commit, label: 'verified build' }));
+    }
     result.status = verification.passed ? 'completed' : 'needs_user_input';
     if (!verification.passed) {
       result.error = 'verification failed after maximum heal loops';
