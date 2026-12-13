@@ -1,4 +1,4 @@
-import { loadBrainConfig } from './config.js';
+import { loadBrainConfig, resolveLoginProfileDir } from './config.js';
 import { defaultAuthStore } from './auth/store.js';
 import { acquireSnapshot, parseAuthProbe, DEEPSEEK_ORIGIN } from './auth/browser.js';
 import { createBrainHttpServer } from './server/http.js';
@@ -17,8 +17,16 @@ async function probeWithFetch(): Promise<(snapshot: { cookies: Array<{ name: str
 
 async function main(): Promise<void> {
   const command = process.argv[2] ?? 'help';
-  const config = loadBrainConfig();
+  const profileArg = process.argv
+    .slice(3)
+    .filter((arg) => arg.startsWith('--profile'))
+    .map((arg) => arg.split('=')[1] ?? process.argv[process.argv.indexOf(arg) + 1])
+    .find((value) => Boolean(value)) ?? null;
+  const config = profileArg
+    ? loadBrainConfig({ loginProfileDir: resolveLoginProfileDir(profileArg) })
+    : loadBrainConfig();
   if (command === 'login') {
+    if (profileArg) console.log(`using system browser profile: ${config.loginProfileDir}`);
     const store = defaultAuthStore(config.dataDir);
     const probe = await probeWithFetch();
     const snapshot = await acquireSnapshot({ config, store, probe, headless: false });

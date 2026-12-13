@@ -77,19 +77,45 @@ export async function captureFromContext(context: BrowserContext, label?: string
 
 export async function interactiveLogin(options: BrowserAuthOptions): Promise<LoginResult> {
   const { config, store } = options;
-  // Persistent context is required to reuse the chrome-profile dir; passing
-  // --user-data-dir to chromium.launch() is rejected by Playwright >= 1.49.
-  const context = await chromium.launchPersistentContext(resolveUserDir(config), {
-    headless: options.headless ?? false,
-    viewport: { width: 1280, height: 800 },
-  });
+  const systemProfile = config.loginProfileDir;
+  let context;
+  if (systemProfile) {
+    try {
+      // Reuse the system browser profile (already signed in to DeepSeek).
+      context = await chromium.launchPersistentContext(systemProfile, {
+        channel: 'chrome',
+        headless: false,
+        viewport: { width: 1280, height: 800 },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/singleton|already (be )?in use|Failed to create/i.test(message)) {
+        throw new AuthError(
+          `system Chrome profile at ${systemProfile} is locked - close all Chrome windows (or set DS_LOGIN_PROFILE to another path) and retry`,
+          { cause: error },
+        );
+      }
+      throw new AuthError(`failed to launch system Chrome profile at ${systemProfile}: ${message}`, { cause: error });
+    }
+  } else {
+    // Persistent context is required to reuse the chrome-profile dir; passing
+    // --user-data-dir to chromium.launch() is rejected by Playwright >= 1.49.
+    context = await chromium.launchPersistentContext(resolveUserDir(config), {
+      headless: options.headless ?? false,
+      viewport: { width: 1280, height: 800 },
+    });
+  }
   try {
     await context.addInitScript(() => {
       Object.defineProperty(window, '__dsa_wait_token', { value: true });
     });
-    const page = await context.newPage();
+    // Reuse the tab the persistent context already opened so the user sees
+    // the DeepSeek page directly instead of a blank first tab.
+    const page = context.pages()[0] ?? (await context.newPage());
+    console.log(`[login] opening ${DEEPSEEK_ORIGIN} - sign in if prompted...`);
     await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     const deadline = Date.now() + 10 * 60_000;
+    let announced = false;
     for (;;) {
       const token = await page
         .waitForFunction(() => window.localStorage.getItem('userToken') !== null, { timeout: 5_000 })
@@ -106,12 +132,21 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
           })
           .catch(() => ({ status: 0, code: null }));
         if (probe.status === 200 && probe.code === 0) break;
+        if (!announced) {
+          announced = true;
+          console.log('[login] existing token is no longer valid - waiting for you to sign in (up to 10 minutes)');
+        }
       }
       if (Date.now() > deadline) {
         throw new AuthError('login timed out before a valid userToken appeared');
       }
+      // If the SPA rendered blank or navigated away, bring it back.
+      if (!page.url().startsWith(DEEPSEEK_ORIGIN)) {
+        await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => undefined);
+      }
       await page.waitForTimeout(2_500);
     }
+    console.log('[login] valid DeepSeek session detected - saving auth.json');
     const snapshot = await captureFromContext(context);
     store.save(snapshot);
     return { snapshot };
