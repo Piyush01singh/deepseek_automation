@@ -16,10 +16,26 @@ export async function probeAuth(
   try {
     const headers: Record<string, string> = { cookie: serializeCookies(snapshot.cookies) };
     const res = await fetcher('/api/v0/users/current', { headers });
-    return res.status === 200;
+    return parseAuthProbe(res.status, res.body).valid;
   } catch {
     return false;
   }
+}
+
+/**
+ * DeepSeek returns HTTP 200 even for auth failures; the real outcome is the
+ * `code` field in the JSON body (0 = ok, 40002/40003 = signed out).
+ */
+export function parseAuthProbe(status: number, bodyText: string): { valid: boolean; detail: string } {
+  if (status !== 200) return { valid: false, detail: `HTTP ${status}` };
+  let json: { code?: number; msg?: string } | null = null;
+  try {
+    json = JSON.parse(bodyText) as { code?: number; msg?: string };
+  } catch {
+    return { valid: false, detail: 'non-JSON response' };
+  }
+  if (json && json.code === 0) return { valid: true, detail: 'ok' };
+  return { valid: false, detail: json?.msg ?? `code ${String(json?.code ?? 'unknown')}` };
 }
 
 export function serializeCookies(cookies: AuthCookie[]): string {
@@ -73,11 +89,29 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
     });
     const page = await context.newPage();
     await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page
-      .waitForFunction(() => window.localStorage.getItem('userToken') !== null, { timeout: 10 * 60_000 })
-      .catch(() => {
-        throw new AuthError('login timed out before userToken appeared');
-      });
+    const deadline = Date.now() + 10 * 60_000;
+    for (;;) {
+      const token = await page
+        .waitForFunction(() => window.localStorage.getItem('userToken') !== null, { timeout: 5_000 })
+        .then(() => page.evaluate(() => window.localStorage.getItem('userToken')))
+        .catch(() => null);
+      if (typeof token === 'string' && token.length > 0) {
+        // A stale token can sit in localStorage from a previous session;
+        // only accept it when DeepSeek's API confirms it is still valid.
+        const probe = await page
+          .evaluate(async () => {
+            const res = await fetch('/api/v0/users/current');
+            const json = (await res.json().catch(() => null)) as { code?: number } | null;
+            return { status: res.status, code: json?.code ?? null };
+          })
+          .catch(() => ({ status: 0, code: null }));
+        if (probe.status === 200 && probe.code === 0) break;
+      }
+      if (Date.now() > deadline) {
+        throw new AuthError('login timed out before a valid userToken appeared');
+      }
+      await page.waitForTimeout(2_500);
+    }
     const snapshot = await captureFromContext(context);
     store.save(snapshot);
     return { snapshot };

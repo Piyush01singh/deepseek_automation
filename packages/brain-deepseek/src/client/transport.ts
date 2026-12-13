@@ -33,13 +33,20 @@ export class PlaywrightTransport implements BrainTransport {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ agent: 'chat' }),
       });
-      const json = (await res.json().catch(() => null)) as {
-        data?: { biz_data?: { chat_session_id?: string } };
-      } | null;
-      return { status: res.status, sessionId: json?.data?.biz_data?.chat_session_id ?? null };
+      const text = await res.text();
+      let parsed: { data?: { biz_data?: { chat_session_id?: string } } } | null = null;
+      try {
+        parsed = JSON.parse(text) as { data?: { biz_data?: { chat_session_id?: string } } };
+      } catch {
+        // non-JSON body (e.g. Cloudflare challenge)
+      }
+      return { status: res.status, sessionId: parsed?.data?.biz_data?.chat_session_id ?? null, body: text.slice(0, 300) };
     });
     if (!payload.sessionId) {
-      throw new UpstreamError(payload.status, 'failed to create chat session');
+      throw new UpstreamError(
+        payload.status,
+        `failed to create chat session (HTTP ${payload.status}): ${payload.body}`,
+      );
     }
     return { chatSessionId: payload.sessionId };
   }

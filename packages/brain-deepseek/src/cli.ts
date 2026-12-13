@@ -1,6 +1,6 @@
 import { loadBrainConfig } from './config.js';
 import { defaultAuthStore } from './auth/store.js';
-import { acquireSnapshot, DEEPSEEK_ORIGIN } from './auth/browser.js';
+import { acquireSnapshot, parseAuthProbe, DEEPSEEK_ORIGIN } from './auth/browser.js';
 import { createBrainHttpServer } from './server/http.js';
 
 async function probeWithFetch(): Promise<(snapshot: { cookies: Array<{ name: string; value: string }> }) => Promise<boolean>> {
@@ -8,7 +8,7 @@ async function probeWithFetch(): Promise<(snapshot: { cookies: Array<{ name: str
     try {
       const cookie = snapshot.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
       const res = await fetch(`${DEEPSEEK_ORIGIN}/api/v0/users/current`, { headers: { cookie } });
-      return res.status === 200;
+      return parseAuthProbe(res.status, await res.text()).valid;
     } catch {
       return false;
     }
