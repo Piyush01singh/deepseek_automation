@@ -2,7 +2,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import type { BrainConfig } from './config.js';
 import { defaultAuthStore } from './auth/store.js';
 import { AccountPool } from './auth/pool.js';
-import { PlaywrightTransport } from './client/transport.js';
+import { PlaywrightTransport, authorizationFromUserToken } from './client/transport.js';
 import { DeepSeekBrainClient } from './client/client.js';
 import { newAuthedPage } from './client/transport.js';
 
@@ -27,7 +27,7 @@ export async function createDeepSeekClientFromConfig(config: BrainConfig): Promi
   const picked = pool.pick();
   const auth = picked?.snapshot ?? snapshot;
   const page = await newAuthedPage(context, auth.userToken, auth.cookies);
-  const transport = new PlaywrightTransport(page);
+  const transport = new PlaywrightTransport(page, authorizationFromUserToken(auth.userToken));
   const client = new DeepSeekBrainClient({
     config,
     transport,

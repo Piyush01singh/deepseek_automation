@@ -35,6 +35,50 @@ describe('parseFragment', () => {
     expect(parseFragment('not json', state)).toBeNull();
     expect(parseFragment('{"v":123}', state)).toBeNull();
   });
+
+  it('parses the real chat.deepseek.com completion stream shapes', () => {
+    const state = { segment: 'content' as const };
+    // First line of a real stream: numeric response_message_id.
+    expect(
+      parseFragment('{"request_message_id":1,"response_message_id":2,"model_type":"default"}', state),
+    ).toEqual({ kind: 'meta', messageId: '2' });
+    // Nested response object with numeric message_id.
+    expect(
+      parseFragment(
+        '{"v":{"response":{"message_id":2,"parent_id":1,"role":"ASSISTANT","status":"WIP"}}}',
+        state,
+      ),
+    ).toEqual({ kind: 'meta', messageId: '2' });
+    // BATCH deltas: token usage and quasi_status carry no usable metadata.
+    expect(
+      parseFragment(
+        '{"p":"response","o":"BATCH","v":[{"p":"accumulated_token_usage","v":65},{"p":"quasi_status","v":"FINISHED"}]}',
+        state,
+      ),
+    ).toBeNull();
+    // BATCH deltas with a real status item yield the stop finish reason.
+    expect(
+      parseFragment('{"p":"response","o":"BATCH","v":[{"p":"response/status","v":"FINISHED"}]}', state),
+    ).toEqual({ kind: 'meta', finishReason: 'stop' });
+    // Path-form status delta: metadata, never literal content text.
+    expect(parseFragment('{"p":"response/status","o":"SET","v":"FINISHED"}', state)).toEqual({
+      kind: 'meta',
+      finishReason: 'stop',
+    });
+    // Top-level content payload.
+    expect(parseFragment('{"content":"Ok"}', state)).toEqual({ kind: 'content', text: 'Ok' });
+    // Ignorable metadata lines.
+    expect(parseFragment('{"updated_at":1797166511.976693}', state)).toBeNull();
+    expect(parseFragment('{"click_behavior":"none","auto_resume":false}', state)).toBeNull();
+  });
+
+  it('parses path-form numeric message ids', () => {
+    const state = { segment: 'content' as const };
+    expect(parseFragment('{"p":"response/message_id","o":"SET","v":7}', state)).toEqual({
+      kind: 'meta',
+      messageId: '7',
+    });
+  });
 });
 
 describe('accumulator', () => {

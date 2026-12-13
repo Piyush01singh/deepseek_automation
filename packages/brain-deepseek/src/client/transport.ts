@@ -13,6 +13,23 @@ export interface SendMessageParams {
   onChunk?: (kind: 'reasoning' | 'content', text: string) => void;
 }
 
+/**
+ * DeepSeek's API authenticates via `Authorization: Bearer <userToken.value>`;
+ * cookies alone are not accepted ("Missing Token"). The stored userToken is
+ * the localStorage JSON wrapper `{"value":"...","__version":"0"}`.
+ */
+export function authorizationFromUserToken(userToken: string): string {
+  try {
+    const parsed = JSON.parse(userToken) as { value?: unknown };
+    if (parsed && typeof parsed.value === 'string' && parsed.value.length > 0) {
+      return `Bearer ${parsed.value}`;
+    }
+  } catch {
+    // raw token, not a JSON wrapper
+  }
+  return `Bearer ${userToken}`;
+}
+
 export interface SendMessageResult {
   accumulator: StreamAccumulator;
   rawSse: string;
@@ -24,24 +41,36 @@ export interface BrainTransport {
 }
 
 export class PlaywrightTransport implements BrainTransport {
-  constructor(private readonly page: Page) {}
+  constructor(
+    private readonly page: Page,
+    private readonly authorization?: string,
+  ) {}
 
   async createSession(): Promise<{ chatSessionId: string }> {
-    const payload = await this.page.evaluate(async () => {
-      const res = await fetch('/api/v0/chat_session/create', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ agent: 'chat' }),
-      });
-      const text = await res.text();
-      let parsed: { data?: { biz_data?: { chat_session_id?: string } } } | null = null;
-      try {
-        parsed = JSON.parse(text) as { data?: { biz_data?: { chat_session_id?: string } } };
-      } catch {
-        // non-JSON body (e.g. Cloudflare challenge)
-      }
-      return { status: res.status, sessionId: parsed?.data?.biz_data?.chat_session_id ?? null, body: text.slice(0, 300) };
-    });
+    const payload = await this.page.evaluate(
+      async ({ auth }) => {
+        const res = await fetch('/api/v0/chat_session/create', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) },
+          body: JSON.stringify({ agent: 'chat' }),
+        });
+        const text = await res.text();
+        let parsed: {
+          data?: { biz_data?: { chat_session_id?: string; chat_session?: { id?: string } } };
+        } | null = null;
+        try {
+          parsed = JSON.parse(text) as {
+            data?: { biz_data?: { chat_session_id?: string; chat_session?: { id?: string } } };
+          };
+        } catch {
+          // non-JSON body (e.g. Cloudflare challenge)
+        }
+        const sessionId =
+          parsed?.data?.biz_data?.chat_session_id ?? parsed?.data?.biz_data?.chat_session?.id ?? null;
+        return { status: res.status, sessionId, body: text.slice(0, 300) };
+      },
+      { auth: this.authorization ?? null },
+    );
     if (!payload.sessionId) {
       throw new UpstreamError(
         payload.status,
@@ -52,15 +81,19 @@ export class PlaywrightTransport implements BrainTransport {
   }
 
   async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
-    const challenge = await fetchPowChallenge(this.page, '/api/v0/chat/completion');
-    const solution = await solvePow(this.page, challenge);
+    const challenge = await fetchPowChallenge(this.page, '/api/v0/chat/completion', this.authorization);
+    const solution = await solvePow(challenge);
     const powHeader = encodePowHeader(solution);
 
     const raw = await this.page.evaluate(
-      async ({ body, pow }) => {
+      async ({ body, pow, auth }) => {
         const res = await fetch('/api/v0/chat/completion', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-ds-pow-response': pow },
+          headers: {
+            'content-type': 'application/json',
+            'x-ds-pow-response': pow,
+            ...(auth ? { authorization: auth } : {}),
+          },
           body: JSON.stringify(body),
         });
         if (res.status === 429 || res.status === 503) {
@@ -82,13 +115,15 @@ export class PlaywrightTransport implements BrainTransport {
       },
       {
         body: {
-          message: params.message,
+          prompt: params.message,
           parent_message_id: params.parentMessageId,
           chat_session_id: params.chatSessionId,
           thinking_enabled: params.thinkingEnabled,
+          ref_file_ids: [],
           model_mode: params.model === 'deepseek-v4-pro' ? 'expert' : 'default',
         },
         pow: powHeader,
+        auth: this.authorization ?? null,
       },
     );
 

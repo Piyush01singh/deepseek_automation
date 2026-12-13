@@ -33,38 +33,135 @@ function segmentKindForPath(path: string | undefined, current: SegmentKind): Seg
   return current;
 }
 
-export function parseFragment(raw: string, state: { segment: SegmentKind }): SseFragment | null {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed === '[DONE]') return null;
+function messageIdFrom(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value === 'string' && value.length > 0) return value;
+  return null;
+}
+
+/** Extracts a messageId/finishReason pair from an arbitrary object, if present. */
+function metaFrom(record: Record<string, unknown>): { messageId?: string; finishReason?: string } {
+  const meta: { messageId?: string; finishReason?: string } = {};
+  // First SSE line of a completion: {"request_message_id":1,"response_message_id":2,...}
+  const responseMessageId = messageIdFrom(record['response_message_id']);
+  if (responseMessageId) meta.messageId = responseMessageId;
+  if (typeof record['finish_reason'] === 'string' && record['finish_reason'].length > 0) {
+    meta.finishReason = record['finish_reason'];
+  }
+  const status = record['status'];
+  if (status === 'FINISHED') meta.finishReason = 'stop';
+  return meta;
+}
+
+function parseSingle(raw: string, state: { segment: SegmentKind }): SseFragment | null {
   let obj: unknown;
   try {
-    obj = JSON.parse(trimmed);
+    obj = JSON.parse(raw);
   } catch {
     return null;
   }
   if (obj === null || typeof obj !== 'object') return null;
   const record = obj as Record<string, unknown>;
 
-  if (typeof record['message_id'] === 'string') {
+  // Top-level message id fields (string or numeric).
+  const topLevelId = messageIdFrom(record['message_id']) ?? messageIdFrom(record['response_message_id']);
+  if (topLevelId) {
     state.segment = 'content';
-    return { kind: 'meta', messageId: record['message_id'] };
-  }
-  if (typeof record['finish_reason'] === 'string' && record['finish_reason'].length > 0) {
-    return { kind: 'meta', finishReason: record['finish_reason'] as string };
+    return { kind: 'meta', messageId: topLevelId };
   }
 
   const path = typeof record['p'] === 'string' ? (record['p'] as string) : undefined;
-  state.segment = segmentKindForPath(path, state.segment);
+  const op = typeof record['o'] === 'string' ? (record['o'] as string) : undefined;
   const value = record['v'];
+  const topMeta = metaFrom(record);
+
+  // BATCH ops carry an array of {p, o, v} deltas — recurse into each item and
+  // merge whatever metadata they yield.
+  if (op === 'BATCH' && Array.isArray(value)) {
+    const merged: SseFragment = { kind: 'meta' };
+    let hasMeta = false;
+    for (const item of value) {
+      if (item !== null && typeof item === 'object') {
+        const fragment = parseSingle(JSON.stringify(item), state);
+        if (!fragment) continue;
+        if (fragment.messageId) {
+          merged.messageId = fragment.messageId;
+          hasMeta = true;
+        }
+        if (fragment.finishReason) {
+          merged.finishReason = fragment.finishReason;
+          hasMeta = true;
+        }
+      }
+    }
+    if (hasMeta) return merged;
+    return null;
+  }
+
+  // Path-form message ids: {"p":"response/message_id","o":"SET","v":2}
+  if (path && path.toUpperCase().includes('MESSAGE_ID')) {
+    const id = messageIdFrom(value);
+    if (id) {
+      state.segment = 'content';
+      return { kind: 'meta', messageId: id };
+    }
+  }
+
+  // Status deltas: {"p":"response/status","o":"SET","v":"FINISHED"} — metadata,
+  // never literal content text.
+  if (path && /(^|\/)status$/i.test(path) && typeof value === 'string') {
+    if (value.toUpperCase() === 'FINISHED') return { kind: 'meta', finishReason: 'stop' };
+    return null;
+  }
+
+  state.segment = segmentKindForPath(path, state.segment);
+
   if (typeof value === 'string') return { kind: state.segment, text: value };
   if (value !== null && typeof value === 'object') {
     const inner = value as Record<string, unknown>;
-    if (typeof inner['status'] === 'string' && inner['status'] === 'FINISHED') {
-      return { kind: 'meta', finishReason: 'stop' };
+    // {"v":{"response":{"message_id":2,...,"status":"WIP",...}}}
+    const response = inner['response'];
+    if (response !== null && typeof response === 'object') {
+      const responseMeta = metaFrom(response as Record<string, unknown>);
+      const id = messageIdFrom((response as Record<string, unknown>)['message_id']);
+      if (id || responseMeta.finishReason) {
+        state.segment = 'content';
+        return {
+          kind: 'meta',
+          ...(id ? { messageId: id } : {}),
+          ...(responseMeta.finishReason ? { finishReason: responseMeta.finishReason } : {}),
+        };
+      }
+    }
+    const innerMeta = metaFrom(inner);
+    if (innerMeta.messageId || innerMeta.finishReason) {
+      state.segment = 'content';
+      return {
+        kind: 'meta',
+        ...(innerMeta.messageId ? { messageId: innerMeta.messageId } : {}),
+        ...(innerMeta.finishReason ? { finishReason: innerMeta.finishReason } : {}),
+      };
     }
     if (typeof inner['content'] === 'string') return { kind: state.segment, text: inner['content'] };
   }
+
+  // Top-level text fields: {"content":"Ok"}
+  if (typeof record['content'] === 'string') return { kind: state.segment, text: record['content'] };
+  // Carried-over metadata from the record itself (e.g. finish_reason only).
+  if (topMeta.messageId || topMeta.finishReason) {
+    return {
+      kind: 'meta',
+      ...(topMeta.messageId ? { messageId: topMeta.messageId } : {}),
+      ...(topMeta.finishReason ? { finishReason: topMeta.finishReason } : {}),
+    };
+  }
   return null;
+}
+
+export function parseFragment(raw: string, state: { segment: SegmentKind }): SseFragment | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === '[DONE]') return null;
+  return parseSingle(trimmed, state);
 }
 
 export interface StreamAccumulator {
