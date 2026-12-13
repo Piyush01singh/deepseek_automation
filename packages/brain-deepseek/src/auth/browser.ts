@@ -1,6 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Cookie } from 'playwright';
 import type { BrainConfig } from '../config.js';
 import { AuthError } from '../errors.js';
+import { authorizationFromUserToken } from '../client/transport.js';
 import { AuthStore, snapshotFromBrowserState, type AuthSnapshot, type AuthCookie } from './store.js';
 
 export const DEEPSEEK_ORIGIN = 'https://chat.deepseek.com';
@@ -11,10 +12,16 @@ export interface LoginResult {
 
 export async function probeAuth(
   fetcher: (path: string, init?: { headers?: Record<string, string> }) => Promise<{ status: number; body: string }>,
-  snapshot: AuthSnapshot,
+  snapshot: Pick<AuthSnapshot, 'userToken' | 'cookies'>,
 ): Promise<boolean> {
   try {
-    const headers: Record<string, string> = { cookie: serializeCookies(snapshot.cookies) };
+    // DeepSeek's API authenticates via Authorization: Bearer <userToken.value>;
+    // cookies alone are rejected with code 40002 Missing Token even for a
+    // perfectly valid session, so both are sent.
+    const headers: Record<string, string> = {
+      cookie: serializeCookies(snapshot.cookies),
+      authorization: authorizationFromUserToken(snapshot.userToken),
+    };
     const res = await fetcher('/api/v0/users/current', { headers });
     return parseAuthProbe(res.status, res.body).valid;
   } catch {
@@ -136,11 +143,20 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
       if (Date.now() > deadline) {
         throw new AuthError('login timed out before a valid userToken appeared');
       }
-      // If the SPA rendered blank or navigated away, bring it back.
-      if (!page.url().startsWith(DEEPSEEK_ORIGIN)) {
-        await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => undefined);
+      // If the SPA rendered blank or navigated away, bring it back. The user
+      // may close the login window while we wait; surface a clear message
+      // instead of Playwright's raw "Target page ... closed" error.
+      try {
+        if (!page.url().startsWith(DEEPSEEK_ORIGIN)) {
+          await page.goto(DEEPSEEK_ORIGIN, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => undefined);
+        }
+        await page.waitForTimeout(2_500);
+      } catch (error) {
+        if (error instanceof AuthError) throw error;
+        throw new AuthError(
+          'the login browser window was closed before sign-in completed - run "pnpm brain:login" again',
+        );
       }
-      await page.waitForTimeout(2_500);
     }
     console.log('[login] valid DeepSeek session detected - saving auth.json');
     const snapshot = await captureFromContext(context);

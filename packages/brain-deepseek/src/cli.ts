@@ -1,18 +1,22 @@
 import { loadBrainConfig, resolveLoginProfileDir } from './config.js';
 import { defaultAuthStore } from './auth/store.js';
-import { acquireSnapshot, parseAuthProbe, DEEPSEEK_ORIGIN } from './auth/browser.js';
+import { acquireSnapshot, DEEPSEEK_ORIGIN, probeAuth } from './auth/browser.js';
 import { createBrainHttpServer } from './server/http.js';
 
-async function probeWithFetch(): Promise<(snapshot: { cookies: Array<{ name: string; value: string }> }) => Promise<boolean>> {
-  return async (snapshot) => {
+async function probeWithFetch(): Promise<
+  (snapshot: { userToken: string; cookies: Array<{ name: string; value: string }> }) => Promise<boolean>
+> {
+  return (snapshot) => probeAuth(async (path, init) => {
     try {
-      const cookie = snapshot.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-      const res = await fetch(`${DEEPSEEK_ORIGIN}/api/v0/users/current`, { headers: { cookie } });
-      return parseAuthProbe(res.status, await res.text()).valid;
+      const res = await fetch(`${DEEPSEEK_ORIGIN}${path}`, {
+        headers: init?.headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+      return { status: res.status, body: await res.text() };
     } catch {
-      return false;
+      return { status: 0, body: '' };
     }
-  };
+  }, snapshot);
 }
 
 function flagValue(name: string): string | null {
