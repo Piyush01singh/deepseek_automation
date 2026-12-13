@@ -61,12 +61,13 @@ export async function captureFromContext(context: BrowserContext, label?: string
 
 export async function interactiveLogin(options: BrowserAuthOptions): Promise<LoginResult> {
   const { config, store } = options;
-  const browser = await chromium.launch({
+  // Persistent context is required to reuse the chrome-profile dir; passing
+  // --user-data-dir to chromium.launch() is rejected by Playwright >= 1.49.
+  const context = await chromium.launchPersistentContext(resolveUserDir(config), {
     headless: options.headless ?? false,
-    args: [`--user-data-dir=${resolveUserDir(config)}`],
+    viewport: { width: 1280, height: 800 },
   });
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await context.addInitScript(() => {
       Object.defineProperty(window, '__dsa_wait_token', { value: true });
     });
@@ -81,7 +82,7 @@ export async function interactiveLogin(options: BrowserAuthOptions): Promise<Log
     store.save(snapshot);
     return { snapshot };
   } finally {
-    await browser.close().catch(() => undefined);
+    await context.close().catch(() => undefined);
   }
 }
 

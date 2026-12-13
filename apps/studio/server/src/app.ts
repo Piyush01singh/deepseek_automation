@@ -108,7 +108,17 @@ export function createStudioApp(deps: StudioDeps): Hono {
   });
 
   app.get('/api/brain/status', async (c) => c.json(await deps.brainStatus()));
-  app.post('/api/brain/login', async (c) => c.json(await deps.brainLogin()));
+  app.post('/api/brain/login', async (c) => {
+    try {
+      return c.json(await deps.brainLogin());
+    } catch (error) {
+      // Surface the real failure instead of an opaque 500 so the UI can show it.
+      return c.json(
+        { ok: false, error: error instanceof Error ? error.message : 'brain login failed' },
+        502,
+      );
+    }
+  });
 
   return app;
 }
